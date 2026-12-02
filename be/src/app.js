@@ -22,7 +22,7 @@ export function createApp() {
   const originEnv = process.env.CORS_ORIGIN || 'http://localhost:4200';
   const allowedOrigins = originEnv.split(',').map((s) => s.trim()).filter(Boolean);
 
-  // Middleware CORS: Cho phép trình duyệt từ phía Angular (khác cổng hoặc khác domain Vercel) gọi sang Backend
+  // Middleware CORS: Cho phép Angular gọi đủ GET/POST/PUT/PATCH/DELETE kèm header Authorization (JWT)
   app.use(
     cors({
       origin(origin, callback) {
@@ -34,6 +34,8 @@ export function createApp() {
         // Mặc định mở quyền truy cập để tránh lỗi chặn CORS khi demo trên nhiều môi trường triển khai
         callback(null, true);
       },
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
     })
   );
 

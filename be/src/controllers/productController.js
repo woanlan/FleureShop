@@ -2,14 +2,99 @@
  * ============================================================================
  * FILE: src/controllers/productController.js
  * VAI TRÒ TRONG KIẾN TRÚC MVC: Tầng Điều khiển Nghiệp vụ (`Controller`).
- * Xử lý truy vấn Cửa hàng hoa: kết hợp linh hoạt Lọc danh mục (`categorySlug`),
- * Tìm kiếm từ khóa bằng biểu thức chính quy (`?search=`), Sắp xếp (`?sort=`),
- * Giới hạn số lượng (`?limit=`) và Xem chi tiết bó hoa theo SEO Slug / ID.
+ * // [LAB 7+8 - CRUD SAN PHAM]
+ * Đầy đủ nghiệp vụ CRUD (Create, Read, Update, Delete) trên collection `products`:
+ * - Read: Lọc danh mục (`categorySlug`), Tìm kiếm (`?search=`), Sắp xếp (`?sort=`), Chi tiết (`:slugOrId`).
+ * - Create / Update / Delete (bảo vệ bởi JWT + quyền Admin): Quản trị danh mục bó hoa FLEURÉ.
  * ============================================================================
  */
 
+import { CategoryModel } from '../models/Category.js';
 import { ProductModel } from '../models/Product.js';
 import { findBySlugOrId } from '../utils/lookup.js';
+import { toSlug } from '../utils/slugify.js';
+
+function formatVnd(amount) {
+  const safeNumber = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
+  return `${safeNumber.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
+async function resolveCategoryDoc(payload) {
+  const slugCandidate =
+    typeof payload?.categorySlug === 'string' ? payload.categorySlug.trim().toLowerCase() : '';
+  if (slugCandidate) {
+    const bySlug = await CategoryModel.findOne({ slug: slugCandidate }).lean();
+    if (bySlug) return bySlug;
+  }
+
+  const numId = Number(payload?.categoryId);
+  if (Number.isInteger(numId) && numId > 0) {
+    const byId = await CategoryModel.findOne({ id: numId }).lean();
+    if (byId) return byId;
+  }
+
+  const nameCandidate = typeof payload?.category === 'string' ? payload.category.trim() : '';
+  if (nameCandidate) {
+    return CategoryModel.findOne({ name: nameCandidate }).lean();
+  }
+
+  return null;
+}
+
+async function buildUniqueProductSlug(name, excludeDocId = null, suffixId = Date.now()) {
+  const base = toSlug(name) || `bo-hoa-${suffixId}`;
+  const conflictFilter = excludeDocId
+    ? { slug: base, _id: { $ne: excludeDocId } }
+    : { slug: base };
+  const exists = await ProductModel.findOne(conflictFilter).select('_id').lean();
+  if (!exists) {
+    return base;
+  }
+  return `${base}-${suffixId}`;
+}
+
+async function findProductDoc(rawSlugOrId) {
+  const key = String(rawSlugOrId ?? '').trim();
+  if (!key) return null;
+
+  const bySlug = await ProductModel.findOne({ slug: key.toLowerCase() });
+  if (bySlug) return bySlug;
+
+  const numId = Number(key);
+  if (Number.isInteger(numId) && numId > 0) {
+    return ProductModel.findOne({ id: numId });
+  }
+
+  return null;
+}
+
+function normalizePricePricing(rawPriceValue, rawOldPriceValue, rawBadge) {
+  const priceValue = Math.round(Number(rawPriceValue));
+  if (!Number.isFinite(priceValue) || priceValue <= 0) {
+    return { error: 'Giá bán phải là số dương hợp lệ (VNĐ).' };
+  }
+
+  const parsedOld = Number(rawOldPriceValue);
+  const hasDiscount = Number.isFinite(parsedOld) && parsedOld > priceValue;
+  const oldPriceValue = hasDiscount ? Math.round(parsedOld) : priceValue;
+  const discount = hasDiscount
+    ? Math.min(99, Math.round(((oldPriceValue - priceValue) / oldPriceValue) * 100))
+    : 0;
+
+  const cleanBadge = typeof rawBadge === 'string' ? rawBadge.trim() : '';
+  const badge = cleanBadge || (discount > 0 ? `-${discount}%` : 'NEW');
+  const badgeClass = discount > 0 ? 'badge-sale' : 'badge-new';
+
+  return {
+    priceValue,
+    oldPriceValue,
+    price: formatVnd(priceValue),
+    oldPrice: hasDiscount ? formatVnd(oldPriceValue) : '',
+    discount,
+    badge,
+    badgeClass,
+  };
+}
 
 // Bảng ánh xạ từ khóa sắp xếp trên URL sang quy tắc sort tương ứng của MongoDB
 // (1 = tăng dần, -1 = giảm dần; dùng `priceValue` kiểu số để so sánh giá chính xác tuyệt đối)
@@ -79,6 +164,7 @@ export async function getProducts(req, res, next) {
 }
 
 /**
+ * [LAB 7+8 - CRUD SAN PHAM]
  * API: GET /api/products/:slugOrId
  * Lấy chi tiết 1 mẫu hoa cụ thể dựa vào đường dẫn tĩnh SEO (`slug`) hoặc mã số (`id`).
  */
@@ -90,6 +176,178 @@ export async function getProductDetail(req, res, next) {
       return;
     }
     res.json(doc);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * [LAB 7+8 - CRUD SAN PHAM]
+ * API: POST /api/products (chỉ Admin)
+ * Tạo mới một mẫu bó hoa vào MongoDB `products`, tự sinh `id`, `slug` SEO và tính khuyến mãi.
+ */
+export async function createProduct(req, res, next) {
+  try {
+    const name = String(req.body?.name ?? '').trim();
+    const description = String(req.body?.description ?? '').trim();
+    const meaning = String(req.body?.meaning ?? '').trim() || description;
+    const image = String(req.body?.image ?? '').trim() || '/images/bouquet-juliet-peony.png';
+
+    if (name.length < 2) {
+      res.status(400).json({ message: 'Tên sản phẩm phải có ít nhất 2 ký tự.' });
+      return;
+    }
+
+    if (description.length < 5) {
+      res.status(400).json({ message: 'Mô tả sản phẩm phải có ít nhất 5 ký tự.' });
+      return;
+    }
+
+    const categoryDoc = await resolveCategoryDoc(req.body);
+    if (!categoryDoc) {
+      res.status(400).json({ message: 'Vui lòng chọn danh mục hoa hợp lệ.' });
+      return;
+    }
+
+    const pricing = normalizePricePricing(
+      req.body?.priceValue,
+      req.body?.oldPriceValue,
+      req.body?.badge
+    );
+    if (pricing.error) {
+      res.status(400).json({ message: pricing.error });
+      return;
+    }
+
+    const latest = await ProductModel.findOne({}).sort({ id: -1 }).select('id').lean();
+    const nextId = (latest?.id ?? 0) + 1;
+    const slug = await buildUniqueProductSlug(name, null, nextId);
+    const createdAt = new Date().toISOString().slice(0, 10);
+
+    const created = await ProductModel.create({
+      id: nextId,
+      name,
+      slug,
+      categoryId: categoryDoc.id,
+      category: categoryDoc.name,
+      categorySlug: categoryDoc.slug,
+      ...pricing,
+      image,
+      description,
+      meaning,
+      sold: 0,
+      createdAt,
+    });
+
+    res.status(201).json(created.toObject());
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * [LAB 7+8 - CRUD SAN PHAM]
+ * API: PUT /api/products/:slugOrId (chỉ Admin)
+ * Cập nhật thông tin bó hoa trong MongoDB theo `slug` hoặc mã `id`.
+ */
+export async function updateProduct(req, res, next) {
+  try {
+    const doc = await findProductDoc(req.params.slugOrId);
+    if (!doc) {
+      res.status(404).json({ message: 'Không tìm thấy sản phẩm để cập nhật.' });
+      return;
+    }
+
+    const nextName =
+      req.body?.name !== undefined ? String(req.body.name).trim() : doc.name;
+    const nextDescription =
+      req.body?.description !== undefined
+        ? String(req.body.description).trim()
+        : doc.description;
+    const nextMeaning =
+      req.body?.meaning !== undefined
+        ? String(req.body.meaning).trim() || nextDescription
+        : doc.meaning;
+    const nextImage =
+      req.body?.image !== undefined
+        ? String(req.body.image).trim() || '/images/bouquet-juliet-peony.png'
+        : doc.image;
+
+    if (nextName.length < 2) {
+      res.status(400).json({ message: 'Tên sản phẩm phải có ít nhất 2 ký tự.' });
+      return;
+    }
+    if (nextDescription.length < 5) {
+      res.status(400).json({ message: 'Mô tả sản phẩm phải có ít nhất 5 ký tự.' });
+      return;
+    }
+
+    let categoryDoc = null;
+    if (
+      req.body?.categorySlug !== undefined ||
+      req.body?.categoryId !== undefined ||
+      req.body?.category !== undefined
+    ) {
+      categoryDoc = await resolveCategoryDoc(req.body);
+      if (!categoryDoc) {
+        res.status(400).json({ message: 'Danh mục hoa không hợp lệ.' });
+        return;
+      }
+    }
+
+    const pricing = normalizePricePricing(
+      req.body?.priceValue !== undefined ? req.body.priceValue : doc.priceValue,
+      req.body?.oldPriceValue !== undefined ? req.body.oldPriceValue : doc.oldPriceValue,
+      req.body?.badge !== undefined ? req.body.badge : doc.badge
+    );
+    if (pricing.error) {
+      res.status(400).json({ message: pricing.error });
+      return;
+    }
+
+    if (nextName !== doc.name) {
+      doc.slug = await buildUniqueProductSlug(nextName, doc._id, doc.id);
+    }
+    doc.name = nextName;
+    doc.description = nextDescription;
+    doc.meaning = nextMeaning;
+    doc.image = nextImage;
+    if (categoryDoc) {
+      doc.categoryId = categoryDoc.id;
+      doc.category = categoryDoc.name;
+      doc.categorySlug = categoryDoc.slug;
+    }
+    doc.priceValue = pricing.priceValue;
+    doc.oldPriceValue = pricing.oldPriceValue;
+    doc.price = pricing.price;
+    doc.oldPrice = pricing.oldPrice;
+    doc.discount = pricing.discount;
+    doc.badge = pricing.badge;
+    doc.badgeClass = pricing.badgeClass;
+
+    await doc.save();
+    res.json(doc.toObject());
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * [LAB 7+8 - CRUD SAN PHAM]
+ * API: DELETE /api/products/:slugOrId (chỉ Admin)
+ * Xóa một mẫu bó hoa khỏi MongoDB theo `slug` hoặc mã `id`.
+ */
+export async function deleteProduct(req, res, next) {
+  try {
+    const doc = await findProductDoc(req.params.slugOrId);
+    if (!doc) {
+      res.status(404).json({ message: 'Không tìm thấy sản phẩm để xóa.' });
+      return;
+    }
+
+    const { id, slug, name } = doc;
+    await ProductModel.deleteOne({ _id: doc._id });
+    res.json({ deleted: true, id, slug, name });
   } catch (err) {
     next(err);
   }

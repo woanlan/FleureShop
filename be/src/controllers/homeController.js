@@ -15,18 +15,19 @@ import { ExperienceModel } from '../models/Experience.js';
 import { OrderModel } from '../models/Order.js';
 import { PostModel } from '../models/Post.js';
 import { ProductModel } from '../models/Product.js';
+import { UserModel } from '../models/User.js';
 
 /**
  * API: GET /api/health
- * Kiểm tra trạng thái sống của kết nối MongoDB và đếm số lượng bản ghi hiện có ở cả 6 collection.
+ * Kiểm tra trạng thái sống của kết nối MongoDB và đếm số lượng bản ghi hiện có ở các collection.
  */
 export async function getHealth(_req, res, next) {
   try {
     // readyState === 1 đồng nghĩa Mongoose đang kết nối thông suốt với MongoDB
     const connected = mongoose.connection.readyState === 1;
 
-    // Nếu đã kết nối, chạy song song 6 lệnh countDocuments() để thống kê nhanh toàn bộ DB
-    const [categories, banners, products, posts, experiences, orders] = connected
+    // Nếu đã kết nối, chạy song song các lệnh countDocuments() để thống kê nhanh toàn bộ DB
+    const [categories, banners, products, posts, experiences, orders, users] = connected
       ? await Promise.all([
           CategoryModel.countDocuments(),
           BannerModel.countDocuments(),
@@ -34,14 +35,15 @@ export async function getHealth(_req, res, next) {
           PostModel.countDocuments(),
           ExperienceModel.countDocuments(),
           OrderModel.countDocuments(),
+          UserModel.countDocuments(),
         ])
-      : [0, 0, 0, 0, 0, 0];
+      : [0, 0, 0, 0, 0, 0, 0];
 
     // Trả mã 200 OK khi DB sẵn sàng, hoặc 503 Service Unavailable nếu mất kết nối DB
     res.status(connected ? 200 : 503).json({
       ok: connected,
       database: mongoose.connection.name || 'fleure_shop',
-      counts: { categories, banners, products, posts, experiences, orders },
+      counts: { categories, banners, products, posts, experiences, orders, users },
     });
   } catch (err) {
     next(err);

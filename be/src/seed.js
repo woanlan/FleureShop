@@ -14,9 +14,11 @@ import { pathToFileURL } from 'node:url';
 import { connectDb, disconnectDb } from './config/db.js';
 import { CategoryModel } from './models/Category.js';
 import { BannerModel } from './models/Banner.js';
-import { ProductModel } from './models/Product.js';
-import { PostModel } from './models/Post.js';
 import { ExperienceModel } from './models/Experience.js';
+import { PostModel } from './models/Post.js';
+import { ProductModel } from './models/Product.js';
+import { UserModel } from './models/User.js';
+import { hashPassword } from './utils/authToken.js';
 import {
   CATEGORIES_SEED,
   BANNERS_SEED,
@@ -24,6 +26,39 @@ import {
   POSTS_SEED,
   EXPERIENCES_SEED,
 } from './data/seedData.js';
+
+/**
+ * [LAB 5+6 - LOGIN] Tạo sẵn 2 tài khoản mẫu phục vụ kiểm thử & vấn đáp nếu chưa tồn tại:
+ * - Admin: admin@fleure.vn / Admin@123
+ * - Khách hàng: khach@fleure.vn / Khach@123
+ */
+export async function ensureDefaultUsers() {
+  const defaultUsers = [
+    {
+      fullName: 'Quản trị viên FLEURÉ',
+      email: 'admin@fleure.vn',
+      phone: '0909123456',
+      address: '45 Nguyễn Huệ, Quận 1, TP.HCM',
+      passwordHash: hashPassword('Admin@123'),
+      role: 'admin',
+    },
+    {
+      fullName: 'Nguyễn Minh Thư',
+      email: 'khach@fleure.vn',
+      phone: '0909888777',
+      address: '12 Lê Lợi, Quận 1, TP.HCM',
+      passwordHash: hashPassword('Khach@123'),
+      role: 'customer',
+    },
+  ];
+
+  for (const account of defaultUsers) {
+    const exists = await UserModel.findOne({ email: account.email }).select('_id').lean();
+    if (!exists) {
+      await UserModel.create(account);
+    }
+  }
+}
 
 /**
  * Xóa sạch dữ liệu cũ và nạp mới đồng loạt 5 bảng danh mục (mỗi bản ghi đều có sẵn slug chuẩn SEO).
@@ -48,6 +83,8 @@ export async function seedDatabase(uri) {
     PostModel.insertMany(POSTS_SEED),
     ExperienceModel.insertMany(EXPERIENCES_SEED),
   ]);
+
+  await ensureDefaultUsers();
 
   // Trả về số lượng bản ghi đã nạp thành công để ghi log báo cáo
   return {
@@ -77,6 +114,9 @@ export async function ensureSeeded(uri) {
   if (catCount === 0 || bannerCount === 0 || missingSlugCount > 0) {
     return seedDatabase(uri);
   }
+
+  // Luôn đảm bảo 2 tài khoản mẫu Lab 5+6 tồn tại mà không ghi đè sản phẩm/đơn hàng hiện hữu
+  await ensureDefaultUsers();
 
   // Nếu dữ liệu đã đầy đủ và hợp lệ -> bỏ qua không ghi đè, trả về null
   return null;

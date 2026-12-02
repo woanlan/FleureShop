@@ -8,14 +8,120 @@
  * ============================================================================
  */
 
+import mongoose from 'mongoose';
 import { OrderModel } from '../models/Order.js';
 import { ProductModel } from '../models/Product.js';
 import { calculateOrderTotals, createOrderCode } from '../utils/orderPricing.js';
 import { toSlug } from '../utils/slugify.js';
 
+const VALID_ORDER_STATUSES = [
+  'Đã tiếp nhận',
+  'Đang chuẩn bị hoa',
+  'Đang giao hỏa tốc',
+  'Hoàn thành',
+  'Đã hủy',
+];
+
 /**
- * API: GET /api/orders
- * Lấy danh sách 20 đơn đặt hoa mới nhất từ MongoDB (sắp xếp theo thời gian tạo giảm dần).
+ * [LAB 5+6 - QUAN LY DON HANG CUA TOI]
+ * API: GET /api/orders/my (cần JWT)
+ * Chỉ trả về danh sách đơn hàng thuộc về chính tài khoản đang đăng nhập (`req.user.userId`).
+ */
+export async function getMyOrders(req, res, next) {
+  try {
+    const orders = await OrderModel.find({ userId: req.user.userId })
+      .sort({ createdAt: -1 })
+      .lean();
+    res.json(orders);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * [LAB 5+6 - QUAN LY DON HANG CUA TOI]
+ * API: PATCH /api/orders/:id/cancel (cần JWT)
+ * Cho phép chủ đơn tự hủy đơn hàng của mình khi trạng thái vẫn là "Đã tiếp nhận".
+ */
+export async function cancelMyOrder(req, res, next) {
+  try {
+    const rawKey = String(req.params.id ?? '').trim();
+    if (!rawKey) {
+      res.status(400).json({ message: 'Thiếu mã đơn hàng cần hủy.' });
+      return;
+    }
+
+    const lookupOr = [{ orderCode: rawKey.toUpperCase() }, { slug: rawKey.toLowerCase() }];
+    if (mongoose.isValidObjectId(rawKey)) {
+      lookupOr.unshift({ _id: rawKey });
+    }
+
+    const order = await OrderModel.findOne({ $or: lookupOr });
+    if (!order) {
+      res.status(404).json({ message: 'Không tìm thấy đơn hàng.' });
+      return;
+    }
+
+    const isOwner = order.userId && String(order.userId) === String(req.user.userId);
+    if (req.user.role !== 'admin' && !isOwner) {
+      res.status(403).json({ message: 'Bạn không có quyền hủy đơn hàng của người khác.' });
+      return;
+    }
+
+    if (order.status !== 'Đã tiếp nhận') {
+      res.status(400).json({
+        message: 'Chỉ có thể hủy đơn khi ở trạng thái "Đã tiếp nhận".',
+      });
+      return;
+    }
+
+    order.status = 'Đã hủy';
+    await order.save();
+    res.json(order.toObject());
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * API: PATCH /api/orders/:id/status (chỉ Admin)
+ * Cập nhật trạng thái xử lý đơn hàng.
+ */
+export async function updateOrderStatus(req, res, next) {
+  try {
+    const rawKey = String(req.params.id ?? '').trim();
+    const nextStatus = String(req.body?.status ?? '').trim();
+
+    if (!VALID_ORDER_STATUSES.includes(nextStatus)) {
+      res.status(400).json({ message: 'Trạng thái đơn hàng không hợp lệ.' });
+      return;
+    }
+
+    const lookupOr = [{ orderCode: rawKey.toUpperCase() }, { slug: rawKey.toLowerCase() }];
+    if (mongoose.isValidObjectId(rawKey)) {
+      lookupOr.unshift({ _id: rawKey });
+    }
+
+    const order = await OrderModel.findOneAndUpdate(
+      { $or: lookupOr },
+      { $set: { status: nextStatus } },
+      { new: true }
+    ).lean();
+
+    if (!order) {
+      res.status(404).json({ message: 'Không tìm thấy đơn hàng.' });
+      return;
+    }
+
+    res.json(order);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * API: GET /api/orders (chỉ Admin)
+ * Lấy danh sách 20 đơn đặt hoa mới nhất từ MongoDB phục vụ quản trị viên đối soát.
  */
 export async function getOrders(_req, res, next) {
   try {
@@ -27,9 +133,10 @@ export async function getOrders(_req, res, next) {
 }
 
 /**
+ * [LAB 5+6 - TAO DON HANG]
  * API: POST /api/orders
- * Tiếp nhận yêu cầu đặt hoa từ trang Thanh toán (Checkout), xác thực chặt chẽ dữ liệu,
- * tự tính lại toàn bộ tiền hàng dựa trên giá chuẩn trong MongoDB và lưu hóa đơn mới.
+ * Tiếp nhận yêu cầu đặt hoa từ Checkout/Ngăn kéo, tự động gắn `userId` & `userEmail` nếu đã đăng nhập,
+ * xác thực lại giá chuẩn từ MongoDB và lưu hóa đơn vào collection `orders`.
  */
 export async function createOrder(req, res, next) {
   try {
@@ -98,11 +205,13 @@ export async function createOrder(req, res, next) {
     // Bước 6: Áp dụng mã giảm giá (voucher), tính phí vận chuyển và tổng thanh toán qua hàm tiện ích
     const totals = calculateOrderTotals(subtotal, req.body?.voucherCode);
 
-    // Bước 7: Sinh mã vận đơn duy nhất (VD: FL-123456) kèm slug tương ứng và lưu vào collection `orders`
+    // Bước 7: [LAB 5+6 - TAO DON HANG] Sinh mã vận đơn duy nhất (VD: FL-123456), gắn chủ đơn (nếu đã login) và lưu vào MongoDB
     const orderCode = createOrderCode();
     const created = await OrderModel.create({
       orderCode,
       slug: toSlug(orderCode),
+      userId: req.user?.userId ?? null,
+      userEmail: req.user?.email ?? '',
       customer: { fullName, phone, address, note },
       items: verifiedItems,
       ...totals,

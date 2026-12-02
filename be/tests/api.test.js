@@ -186,4 +186,224 @@ describe('FLEURE MVC MongoDB REST API', () => {
     });
     assert.equal(emptyCart.status, 400);
   });
+
+  it('[LAB 5+6 - LOGIN] supports register, duplicate 409 check, seeded login, and GET /api/auth/me', async () => {
+    const regRes = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Phạm Thảo Vy',
+        email: 'vy@fleure.vn',
+        password: 'Password123',
+        phone: '0909111222',
+        address: '88 Đồng Khởi, Quận 1, TP.HCM',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regBody = await regRes.json();
+    assert.ok(regBody.token);
+    assert.equal(regBody.user.role, 'customer');
+    assert.equal(regBody.user.email, 'vy@fleure.vn');
+    assert.equal(regBody.user.passwordHash, undefined);
+
+    const dupRes = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Duplicate User',
+        email: 'vy@fleure.vn',
+        password: 'Password123',
+      }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    const unauthMe = await fetch(`${baseUrl}/auth/me`);
+    assert.equal(unauthMe.status, 401);
+
+    const meRes = await fetch(`${baseUrl}/auth/me`, {
+      headers: { Authorization: `Bearer ${regBody.token}` },
+    });
+    assert.equal(meRes.status, 200);
+    const meBody = await meRes.json();
+    assert.equal(meBody.user.fullName, 'Phạm Thảo Vy');
+
+    const badLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'khach@fleure.vn', password: 'WrongPassword' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    const okLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'khach@fleure.vn', password: 'Khach@123' }),
+    });
+    assert.equal(okLogin.status, 200);
+    const loginBody = await okLogin.json();
+    assert.equal(loginBody.user.role, 'customer');
+  });
+
+  it('[LAB 5+6 - QUAN LY DON HANG CUA TOI] isolates per-user orders and enforces owner cancellation', async () => {
+    const custLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'khach@fleure.vn', password: 'Khach@123' }),
+    });
+    const { token: custToken } = await custLogin.json();
+
+    const otherReg = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Trần Hoàng Nam',
+        email: 'nam@fleure.vn',
+        password: 'Password123',
+      }),
+    });
+    const { token: otherToken } = await otherReg.json();
+
+    const orderRes = await fetch(`${baseUrl}/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        customer: {
+          fullName: 'Nguyễn Minh Thư',
+          phone: '0909888777',
+          address: '12 Lê Lợi, Quận 1, TP.HCM',
+        },
+        items: [{ productId: 12, quantity: 1 }],
+      }),
+    });
+    assert.equal(orderRes.status, 201);
+    const createdOrder = await orderRes.json();
+    assert.ok(createdOrder.userId);
+    assert.equal(createdOrder.userEmail, 'khach@fleure.vn');
+
+    const myRes = await fetch(`${baseUrl}/orders/my`, {
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    assert.equal(myRes.status, 200);
+    const myList = await myRes.json();
+    assert.equal(myList.length, 1);
+    assert.equal(myList[0].orderCode, createdOrder.orderCode);
+
+    const otherListRes = await fetch(`${baseUrl}/orders/my`, {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    assert.equal(otherListRes.status, 200);
+    assert.equal((await otherListRes.json()).length, 0);
+
+    const publicOrdersRes = await fetch(`${baseUrl}/orders`, {
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    assert.equal(publicOrdersRes.status, 403);
+
+    const crossCancel = await fetch(`${baseUrl}/orders/${createdOrder._id}/cancel`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    assert.equal(crossCancel.status, 403);
+
+    const ownCancel = await fetch(`${baseUrl}/orders/${createdOrder._id}/cancel`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    assert.equal(ownCancel.status, 200);
+    assert.equal((await ownCancel.json()).status, 'Đã hủy');
+
+    const doubleCancel = await fetch(`${baseUrl}/orders/${createdOrder._id}/cancel`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    assert.equal(doubleCancel.status, 400);
+  });
+
+  it('[LAB 7+8 - CRUD SAN PHAM] enforces admin RBAC and supports create, update, and delete', async () => {
+    const custLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'khach@fleure.vn', password: 'Khach@123' }),
+    });
+    const { token: custToken } = await custLogin.json();
+
+    const adminLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@fleure.vn', password: 'Admin@123' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const { token: adminToken, user: adminUser } = await adminLogin.json();
+    assert.equal(adminUser.role, 'admin');
+
+    const newPayload = {
+      name: 'Bó Hoa Mẫu Test Lab 78',
+      categorySlug: 'hoa-sinh-nhat',
+      priceValue: 420000,
+      oldPriceValue: 500000,
+      description: 'Bó hoa hồng nhập khẩu phối giấy lụa pastel cao cấp FLEURÉ.',
+      image: 'assets/hasfarm/bo-hoa-diu-ngot-597.jpg',
+    };
+
+    const unauthCreate = await fetch(`${baseUrl}/products`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newPayload),
+    });
+    assert.equal(unauthCreate.status, 401);
+
+    const custCreate = await fetch(`${baseUrl}/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify(newPayload),
+    });
+    assert.equal(custCreate.status, 403);
+
+    const createRes = await fetch(`${baseUrl}/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(newPayload),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.name, newPayload.name);
+    assert.equal(created.price, '420.000đ');
+    assert.equal(created.discount, 16);
+
+    const updateRes = await fetch(`${baseUrl}/products/${created.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        name: 'Bó Hoa Mẫu Test Lab 78 (Đã sửa)',
+        priceValue: 350000,
+        oldPriceValue: 500000,
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updated = await updateRes.json();
+    assert.equal(updated.price, '350.000đ');
+    assert.equal(updated.discount, 30);
+
+    const deleteRes = await fetch(`${baseUrl}/products/${updated.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.equal((await deleteRes.json()).deleted, true);
+
+    const afterDelete = await fetch(`${baseUrl}/products/${updated.id}`);
+    assert.equal(afterDelete.status, 404);
+  });
 });

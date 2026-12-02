@@ -2,8 +2,9 @@
  * ============================================================================
  * FILE: api/index.js
  * VAI TRÒ: Điểm vào Serverless Function cho Vercel (`woanlan/FleureShop` -> `be/`).
- * Đảm bảo CORS chạy trước bước kết nối MongoDB Atlas (tránh che lấp lỗi 503 thành CORS),
- * tái sử dụng kết nối Mongoose giữa các lần gọi ấm và tự seed dữ liệu nếu DB trống.
+ * // [LAB 7+8 - UPDATE GO LIVE]
+ * Đảm bảo CORS (bao gồm PUT/PATCH/DELETE & Authorization) chạy trước bước kết nối MongoDB Atlas,
+ * tái sử dụng kết nối Mongoose giữa các lần gọi ấm và tự seed dữ liệu + tài khoản mẫu nếu cần.
  * ============================================================================
  */
 
@@ -34,13 +35,15 @@ function ensureReady() {
 
 const vercelApp = express();
 
+const corsOptions = {
+  origin: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
 // Bật CORS đầu tiên trên mọi phản hồi (bao gồm cả OPTIONS và lỗi 503 DB)
-vercelApp.use(
-  cors({
-    origin: true,
-  })
-);
-vercelApp.options('*', cors({ origin: true }));
+vercelApp.use(cors(corsOptions));
+vercelApp.options('*', cors(corsOptions));
 
 // Đảm bảo kết nối MongoDB Atlas sẵn sàng trước khi đi vào Express Router của ứng dụng
 vercelApp.use(async (req, res, next) => {

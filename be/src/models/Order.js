@@ -35,6 +35,7 @@ const orderItemSchema = new mongoose.Schema(
 
 /**
  * Schema chính của bảng Đơn hàng (`orders`).
+ * // [LAB 5+6 - TAO DON HANG] & // [LAB 5+6 - QUAN LY DON HANG CUA TOI]
  */
 const orderSchema = new mongoose.Schema(
   {
@@ -42,6 +43,9 @@ const orderSchema = new mongoose.Schema(
     orderCode: { type: String, required: true, unique: true, index: true },
     // Đường dẫn tĩnh chuẩn SEO duy nhất được chuyển đổi từ mã đơn hàng (ví dụ: 'fl-849201')
     slug: { type: String, required: true, unique: true, index: true, trim: true },
+    // [LAB 5+6 - QUAN LY DON HANG CUA TOI] Liên kết đơn hàng với tài khoản đã đăng nhập (`null` nếu khách đặt nhanh không đăng nhập)
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    userEmail: { type: String, default: '', lowercase: true, trim: true },
     // Thông tin người nhận hoa (bắt buộc nhập họ tên, SĐT, địa chỉ giao; lời nhắn thiệp là tùy chọn)
     customer: {
       fullName: { type: String, required: true, trim: true },
