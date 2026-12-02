@@ -4,8 +4,8 @@ Dự án được tách thành 2 thư mục rõ ràng **Backend (`be/`)** và **
 
 ## Link Triển Khai Thực Tế (Live Demo)
 - **Website Frontend (Vercel):** https://fleure-shop-wcnk.vercel.app/
-- **Backend REST API (Render):** https://fleureshop.onrender.com
-- **Kiểm tra MongoDB Health Check:** https://fleureshop.onrender.com/api/health
+- **Backend REST API (Vercel Serverless):** https://fleure-shop-api.vercel.app
+- **Kiểm tra MongoDB Health Check:** https://fleure-shop-api.vercel.app/api/health
 - **GitHub Repository:** https://github.com/woanlan/FleureShop
 
 ## Cấu trúc thư mục
@@ -83,5 +83,5 @@ Mở trình duyệt tại `http://localhost:4200`.
 
 ## 4. Triển khai Git, Render & Vercel (mục * của ASM1)
 1. **MongoDB Atlas:** Tạo cluster miễn phí M0, bật Network Access `0.0.0.0/0`, lấy Connection String.
-2. **Backend lên Render:** Tạo Web Service trỏ `Root Directory` tới `be`, Build Command `npm install`, Start Command `npm start`, thêm biến môi trường `MONGODB_URI` & `CORS_ORIGIN`.
-3. **Frontend lên Vercel:** Import repo Git, đặt `Root Directory` là `fe`, Build Command `npm run build`, Output Directory `dist/asm-frontend/browser`, cấu hình proxy/API trỏ tới URL Render (đã có sẵn `fe/vercel.json`).
+2. **Backend lên Vercel Serverless (`be/`):** Tạo project trỏ `Root Directory` tới `be`, Application Preset `Other`, thêm biến môi trường `MONGODB_URI` & `CORS_ORIGIN` (đã có sẵn `be/api/index.js` và `be/vercel.json`).
+3. **Frontend lên Vercel:** Import repo Git, đặt `Root Directory` là `fe`, Build Command `npm run build`, Output Directory `dist/asm-frontend/browser`, cấu hình proxy/API trỏ tới URL Backend Serverless (đã có sẵn `fe/vercel.json`).
